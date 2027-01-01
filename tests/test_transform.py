@@ -2,7 +2,7 @@ from datetime import date
 from decimal import Decimal
 import pytest
 
-from transform import transform_rate
+from src.transform import transform_rate
 
 
 def test_transform_valid_rate():

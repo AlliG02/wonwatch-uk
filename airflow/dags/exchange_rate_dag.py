@@ -16,7 +16,7 @@ def exchange_rate_pipeline():
 
     @task(retries=2, retry_delay=timedelta(minutes=5))
     def run_pipeline():
-        from main import main
+        from src.main import main
 
         main()
 
