@@ -1,0 +1,120 @@
+name: Refresh WonWatch dashboard
+
+on:
+  push:
+    branches: [main]
+
+  workflow_dispatch:
+
+  schedule:
+    # 00:17 UTC = 09:17 Korea time
+    - cron: "17 0 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wonwatch-dashboard
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/exchange_rates_db
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: exchange_rates_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d exchange_rates_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Download repository code
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Create the exchange rates table and metrics view
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          import psycopg
+
+          from src.load import CREATE_TABLE_SQL
+
+          with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+              conn.execute(CREATE_TABLE_SQL)
+              conn.execute(
+                  Path("sql/wonwatch_metrics.sql").read_text(encoding="utf-8")
+              )
+          PY
+
+      - name: Fetch rates, load PostgreSQL and export snapshot
+        run: python -m src.main
+
+      - name: Verify dashboard files
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          if not Path("docs/index.html").is_file():
+              raise ValueError("Missing docs/index.html")
+
+          snapshot = json.loads(
+              Path("docs/rates.json").read_text(encoding="utf-8")
+          )
+
+          if not snapshot.get("generated_at"):
+              raise ValueError("Missing snapshot timestamp")
+
+          if not snapshot.get("rates"):
+              raise ValueError("Snapshot contains no rates")
+
+          print(f"Ready to publish {len(snapshot['rates'])} observations")
+          PY
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload dashboard files
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+
+    permissions:
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Publish dashboard
+        id: deployment
+        uses: actions/deploy-pages@v4
